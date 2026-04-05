@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PDF Vault</title>
+
+<style>
+:root{
+  --bg:#0a0a0f;
+  --card:#16161f;
+  --gold:#c9a84c;
+  --text:#e8e4dc;
+  --muted:#777;
+}
+
+body{
+  margin:0;
+  font-family:Arial;
+  background:var(--bg);
+  color:var(--text);
+}
+
+/* HEADER */
+header{
+  display:flex;
+  gap:10px;
+  padding:15px;
+  background:#111;
+}
+
+input,select{
+  padding:8px;
+  border-radius:6px;
+  border:none;
+}
+
+button{
+  padding:8px 12px;
+  border:none;
+  border-radius:6px;
+  cursor:pointer;
+  background:var(--gold);
+}
+
+/* GRID */
+.grid{
+  display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(220px,1fr));
+  gap:15px;
+  padding:20px;
+}
+
+.card{
+  background:var(--card);
+  border-radius:12px;
+  padding:15px;
+  transition:0.2s;
+}
+
+.card:hover{
+  transform:translateY(-5px);
+}
+
+.title{
+  font-weight:bold;
+  margin-bottom:5px;
+}
+
+.meta{
+  color:var(--muted);
+  font-size:12px;
+  margin-bottom:10px;
+}
+
+/* VIEWER */
+.viewer{
+  position:fixed;
+  inset:0;
+  background:#000;
+  display:none;
+  flex-direction:column;
+}
+
+.viewer.open{
+  display:flex;
+}
+
+.viewer-header{
+  padding:10px;
+  background:#111;
+  display:flex;
+  justify-content:space-between;
+}
+
+/* MODAL */
+.modal{
+  position:fixed;
+  inset:0;
+  background:rgba(0,0,0,0.8);
+  display:none;
+  align-items:center;
+  justify-content:center;
+}
+
+.modal.open{
+  display:flex;
+}
+
+.modal-box{
+  background:var(--card);
+  padding:20px;
+  border-radius:12px;
+  width:320px;
+}
+
+iframe{
+  flex:1;
+  border:none;
+}
+</style>
+</head>
+
+<body>
+
+<header>
+  <input id="search" placeholder="Caută..." oninput="render()">
+  <button onclick="openModal()">+ PDF</button>
+</header>
+
+<div class="grid" id="grid"></div>
+
+<!-- MODAL -->
+<div class="modal" id="modal">
+  <div class="modal-box">
+    <h3>Adaugă PDF</h3>
+    <input id="title" placeholder="Titlu"><br><br>
+    <select id="cat">
+      <option>General</option>
+      <option>Informatică</option>
+      <option>Matematică</option>
+    </select><br><br>
+    <input type="file" id="file" accept="application/pdf"><br><br>
+    <button onclick="save()">Salvează</button>
+  </div>
+</div>
+
+<!-- VIEWER -->
+<div class="viewer" id="viewer">
+  <div class="viewer-header">
+    <span id="viewerTitle"></span>
+    <button onclick="closeViewer()">Închide</button>
+  </div>
+  <iframe id="pdf"></iframe>
+</div>
+
+<script>
+
+// ───── DB ─────
+let db, docs=[];
+
+const req = indexedDB.open("PDF_VAULT",1);
+
+req.onupgradeneeded = e=>{
+  db=e.target.result;
+  db.createObjectStore("docs",{keyPath:"id"});
+};
+
+req.onsuccess = e=>{
+  db=e.target.result;
+  loadDocs();
+};
+
+function saveDB(doc){
+  db.transaction("docs","readwrite").objectStore("docs").put(doc);
+}
+
+function deleteDB(id){
+  db.transaction("docs","readwrite").objectStore("docs").delete(id);
+}
+
+function loadDocs(){
+  const r = db.transaction("docs","readonly").objectStore("docs").getAll();
+  r.onsuccess=()=>{
+    docs=r.result||[];
+    render();
+  };
+}
+
+// ───── RENDER ─────
+function render(){
+  const q=document.getElementById("search").value.toLowerCase();
+
+  const list=docs.filter(d=>d.title.toLowerCase().includes(q));
+
+  document.getElementById("grid").innerHTML=list.map(d=>`
+    <div class="card">
+      <div class="title">${d.title}</div>
+      <div class="meta">${d.category} · ${d.size}</div>
+      <button onclick="openViewer('${d.id}')">Citește</button>
+      <button onclick="del('${d.id}')">Șterge</button>
+    </div>
+  `).join("");
+}
+
+// ───── MODAL ─────
+function openModal(){
+  document.getElementById("modal").classList.add("open");
+}
+
+// ───── SAVE ─────
+function save(){
+  const file=document.getElementById("file").files[0];
+  const title=document.getElementById("title").value;
+  const cat=document.getElementById("cat").value;
+
+  if(!file) return alert("Selectează PDF");
+
+  const reader=new FileReader();
+
+  reader.onload=e=>{
+    const doc={
+      id:Date.now().toString(),
+      title,
+      category:cat,
+      size:(file.size/1024/1024).toFixed(2)+" MB",
+      data:e.target.result
+    };
+
+    docs.unshift(doc);
+    saveDB(doc);
+    render();
+
+    document.getElementById("modal").classList.remove("open");
+  };
+
+  reader.readAsDataURL(file);
+}
+
+// ───── DELETE ─────
+function del(id){
+  docs=docs.filter(d=>d.id!==id);
+  deleteDB(id);
+  render();
+}
+
+// ───── VIEWER ─────
+function openViewer(id){
+  const d=docs.find(x=>x.id===id);
+
+  document.getElementById("viewerTitle").textContent=d.title;
+
+  const base64=d.data.split(",")[1];
+  const bytes=atob(base64);
+  const arr=new Uint8Array(bytes.length);
+
+  for(let i=0;i<bytes.length;i++){
+    arr[i]=bytes.charCodeAt(i);
+  }
+
+  const blob=new Blob([arr],{type:"application/pdf"});
+  const url=URL.createObjectURL(blob);
+
+  document.getElementById("pdf").src=url+"#toolbar=0";
+  document.getElementById("viewer").classList.add("open");
+}
+
+// ───── CLOSE ─────
+function closeViewer(){
+  document.getElementById("viewer").classList.remove("open");
+}
+
+// ───── BLOCK DOWNLOAD ─────
+document.addEventListener("keydown",e=>{
+  if(e.ctrlKey && (e.key==="s"||e.key==="p")){
+    e.preventDefault();
+  }
+});
+
+document.addEventListener("contextmenu",e=>{
+  if(document.getElementById("viewer").classList.contains("open")){
+    e.preventDefault();
+  }
+});
+
+</script>
+
+</body>
+</html>
